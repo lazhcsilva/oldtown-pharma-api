@@ -48,6 +48,9 @@ class ProductApiIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
 
         var product = products.findById(json.readTree(result).path("id").asLong()).orElseThrow();
+        assertThat(products.findByName("A")).contains(product);
+        assertThat(products.existsByNameIgnoreCase("a")).isTrue();
+        assertThat(products.existsByNameIgnoreCaseAndIdNot("a", product.getId())).isFalse();
         assertThat(product.getSku()).startsWith("AB-A-");
         assertThat(product.getCreatedAt()).isNotNull();
         assertThat(product.getUpdatedAt()).isNotNull();
@@ -98,11 +101,7 @@ class ProductApiIntegrationTest {
 
     @Test
     void shouldCreateMedicineWithSingleDigitDosageAndItsRelationship() throws Exception {
-        String details = """
-                ,"medicineDetails":{"anvisaRegistration":"TEST-123","dosage":"2","unitMeasure":"MG",
-                "controlled":false,"presentation":"TABLET","brandName":"Test","genericName":"Test",
-                "expirationControlRequired":true,"therapeuticClass":"ANALGESIC"}
-                """;
+        String details = medicineDetails();
         String response = mvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
                         .content(body("MEDICINE", details, "10", "30")))
                 .andExpect(status().isCreated())
@@ -167,10 +166,100 @@ class ProductApiIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    private String medicineDetails() {
+        return """
+                ,"medicineDetails":{"anvisaRegistration":"TEST-123","dosage":"2","unitMeasure":"MG",
+                "controlled":false,"presentation":"TABLET","brandName":"Test","genericName":"Test",
+                "expirationControlRequired":true,"therapeuticClass":"ANALGESIC"}
+                """;
+    }
+
+    @Test
+    void shouldCombineMedicineFiltersAndExcludeOtherClasses() throws Exception {
+        mvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
+                        .content(body("MEDICINE", medicineDetails(), "10", "30")))
+                .andExpect(status().isCreated());
+        String search = "/api/v1/products/search?name=a&type=MEDICINE&active=true&categoryId=" + categoryId;
+        mvc.perform(get(search).param("therapeuticClass", "ANALGESIC"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].name").value("A"));
+        for (String mismatch : new String[]{"name=absent", "type=COMMON", "active=false",
+                "categoryId=" + Long.MAX_VALUE}) {
+            mvc.perform(get("/api/v1/products/search?" + mismatch).param("therapeuticClass", "ANALGESIC"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[?(@.name == 'A')]").isEmpty());
+        }
+        mvc.perform(get(search).param("therapeuticClass", "ANTIBIOTIC"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").isEmpty());
+    }
+
+    @Test
+    void shouldKeepPriceWhenRenamingAndRestoreOriginalPriceAfterPromotionRemoval() throws Exception {
+        String promotion = """
+                ,"promotionalPrice":20,"promotionStartDate":"%s","promotionEndDate":"%s"
+                """.formatted(LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(1));
+        var result = mvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
+                        .content(body("COMMON", promotion, "10", "30")))
+                .andExpect(status().isCreated()).andReturn();
+        long id = json.readTree(result.getResponse().getContentAsString()).path("id").asLong();
+        mvc.perform(put("/api/v1/products/{id}", id).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"name":"Updated","description":"New description"}
+                        """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Updated"))
+                .andExpect(jsonPath("$.currentPrice").value(20));
+        mvc.perform(patch("/api/v1/products/{id}/delete-promotion", id))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NONE"))
+                .andExpect(jsonPath("$.currentPrice").value(30));
+    }
+
     private String body(String type, String extra, String cost, String price) {
         return """
                 {"name":"A","description":"Test","manufacturer":"Test","costPrice":%s,
                  "originalPrice":%s,"barcode":"TEST-123","categoryId":%d,"productType":"%s"%s}
                 """.formatted(cost, price, categoryId, type, extra);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIVE", "SCHEDULED", "EXPIRED"})
+    void shouldFilterByEffectivePriceAtInclusiveBounds(String status) throws Exception {
+        var now = LocalDateTime.now();
+        String promotion = """
+                ,"promotionalPrice":20,"promotionStartDate":"%s","promotionEndDate":"%s"
+                """.formatted(status.equals("SCHEDULED") ? now.plusDays(1) : now.minusDays(2),
+                now.plusDays(2));
+        var response = mvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
+                        .content(body("COMMON", promotion, "10", "30")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        long id = json.readTree(response).path("id").asLong();
+        if (status.equals("EXPIRED")) {
+            var product = products.findById(id).orElseThrow();
+            product.setPromotionEndDate(now.minusDays(1));
+            products.saveAndFlush(product);
+        }
+
+        String expected = status.equals("ACTIVE") ? "20" : "30";
+        String excluded = status.equals("ACTIVE") ? "30" : "20";
+        String path = "/api/v1/products/search?name=a&type=COMMON&active=true&categoryId=" + categoryId;
+        mvc.perform(get(path).param("minPrice", expected).param("maxPrice", expected))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(id))
+                .andExpect(jsonPath("$.content[0].status").value(status));
+        mvc.perform(get(path).param("minPrice", excluded).param("maxPrice", excluded))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            ",\"promotionStartDate\":\"2030-01-01T00:00:00\"",
+            ",\"promotionEndDate\":\"2030-01-02T00:00:00\"",
+            ",\"promotionalPrice\":20",
+            ",\"promotionalPrice\":20,\"promotionStartDate\":\"2030-01-01T00:00:00\"",
+            ",\"promotionalPrice\":20,\"promotionStartDate\":\"2030-01-01T00:00:00\",\"promotionEndDate\":\"2030-01-01T00:00:00\""
+    })
+    void shouldRejectInvalidPromotionAtApiBoundary(String fields) throws Exception {
+        mvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
+                        .content(body("COMMON", fields, "10", "30")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.details[0]").value(org.hamcrest.Matchers.containsString("Promotion requires")));
     }
 }

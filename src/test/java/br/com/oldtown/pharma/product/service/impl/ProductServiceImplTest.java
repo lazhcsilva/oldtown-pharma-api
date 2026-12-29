@@ -425,4 +425,26 @@ class ProductServiceImplTest {
                 new BigDecimal("30"), null, new BigDecimal("30"), null, null, PromotionStatus.NONE,
                 true, "TEST-SKU", "123456", null, ProductType.COMMON, null);
     }
+
+    @ParameterizedTest
+    @CsvSource({",30,", "10,,", "0,30,", "-1,30,", "10,10,", "10,9,", "10,30,10", "10,30,9"})
+    void shouldRejectInvalidPricesBeforeRepositoryAccess(BigDecimal cost, BigDecimal price, BigDecimal promo) {
+        var request = new CreateProductRequest("Sample", "Test", "Lab", cost, price, promo,
+                null, null, "ABC", 1L, ProductType.COMMON, null);
+
+        assertThatThrownBy(() -> service.create(request)).isInstanceOf(InvalidPriceException.class);
+        verifyNoInteractions(productRepository, categoryRepository);
+    }
+
+    @ParameterizedTest
+    @CsvSource({",1,", ",,2", "15,,2", "15,1,", "15,1,1", "15,2,1"})
+    void shouldRejectIncompleteOrUnorderedPromotion(BigDecimal price, Integer start, Integer end) {
+        var now = LocalDateTime.now();
+        var request = new CreateProductRequest("Sample", "Test", "Lab", product.getCostPrice(),
+                product.getOriginalPrice(), price, start == null ? null : now.plusDays(start),
+                end == null ? null : now.plusDays(end), "ABC", 1L, ProductType.COMMON, null);
+
+        assertThatThrownBy(() -> service.create(request)).isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(productRepository, categoryRepository);
+    }
 }
