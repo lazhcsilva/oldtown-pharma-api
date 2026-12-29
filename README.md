@@ -298,7 +298,13 @@ On Windows, replace `./gradlew` with `.\gradlew.bat`.
 
 The suite includes category/product/user service tests, product promotion boundary tests, MockMvc controller tests, JPA Specification tests and complete product/order HTTP integration tests using H2. Integration scenarios cover nested validation, strict calendar dates, creation defaults, price filtering, order persistence, historical prices, cancellation and credential protection.
 
-After test execution, the HTML report is generated at `build/reports/tests/test/index.html`. Tests using H2 validate the current local configuration; PostgreSQL compatibility and concurrency under real load require separate validation.
+Running `./gradlew test` also runs `jacocoTestReport`. Reports reflect only the tests selected for that run.
+
+- [JUnit test results](build/reports/tests/test/index.html)
+- [JaCoCo coverage](build/reports/jacoco/test/html/index.html)
+- [JaCoCo XML](build/reports/jacoco/test/jacocoTestReport.xml)
+
+The H2 tests verify that seeded products have an initial version and that Hibernate rejects stale product and order updates. They simulate sequential edits with detached entities in a rollback-only test transaction. PostgreSQL compatibility and concurrent transactions under load require separate validation.
 
 ## 🚧 Roadmap
 
