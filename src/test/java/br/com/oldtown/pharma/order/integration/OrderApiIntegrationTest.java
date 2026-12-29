@@ -230,4 +230,16 @@ class OrderApiIntegrationTest {
     private String request(String items) {
         return "{\"customerId\":" + customer.getId() + ",\"totalAmount\":0.01,\"items\":[" + items + "]}";
     }
+
+    @Test
+    void shouldAcceptMaximumTotalAndSortByTotal() throws Exception {
+        product.setOriginalPrice(new BigDecimal("99999999.99"));
+        products.saveAndFlush(product);
+        mvc.perform(post("/api/v1/orders").contentType(MediaType.APPLICATION_JSON)
+                        .content(request("{\"productId\":" + product.getId() + ",\"quantity\":1}")))
+                .andExpect(status().isCreated());
+        mvc.perform(get("/api/v1/orders").param("sort", "totalAmount,desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].totalAmount").value(99999999.99));
+    }
 }
